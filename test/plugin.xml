@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?eclipse version="3.4"?>
+<plugin>
+  <extension id="install" point="org.eclipse.core.runtime.applications">
+    <application cardinality="singleton-global" thread="main" visible="true"><run class="vn.invest.install.InstallApplication"/></application>
+  </extension>
+  <extension id="test" point="org.eclipse.core.runtime.applications">
+    <application cardinality="singleton-global" thread="main" visible="true"><run class="vn.invest.test.InvestTest"/></application>
+  </extension>
+  <extension id="demo" point="org.eclipse.core.runtime.applications">
+    <application cardinality="singleton-global" thread="main" visible="true"><run class="vn.invest.test.DemoData"/></application>
+  </extension>
+  <extension id="tenant" point="org.eclipse.core.runtime.applications">
+    <application cardinality="singleton-global" thread="main" visible="true"><run class="vn.invest.test.TestTenant"/></application>
+  </extension>
+</plugin>
