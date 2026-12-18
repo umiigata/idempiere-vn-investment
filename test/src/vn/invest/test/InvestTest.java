@@ -3,6 +3,10 @@ package vn.invest.test;
 import java.math.BigDecimal;
 
 import org.compiere.model.MPayment;
+import org.compiere.model.MColumn;
+import org.compiere.model.MRole;
+import org.compiere.util.CacheMgt;
+import org.compiere.util.Env;
 import org.compiere.process.DocAction;
 import org.compiere.util.DB;
 import org.compiere.util.TimeUtil;
@@ -32,15 +36,82 @@ public class InvestTest extends DemoData {
 	}
 	Holding hold(MInvPortfolio p, MInvSecurity s, int m, int day) { return Holding.at(p.get_ID(), s.get_ID(), d(m, day), null); }
 
+	/** Phiếu đề xuất và kiểm tra tiền, trên một danh mục riêng bắt buộc có phiếu */
+	void proposals() throws Exception {
+		MInvPortfolio px = portfolio(trading.str("Value") + "X", "Danh mục có phiếu đề xuất", "T", "1211", trading.id("C_BPartner_ID"), trading.id("C_Charge_ID"), bank);
+		px.set("IsRequireProposal", true);
+		px.set("MaxAmt", n("0"));
+		px.saveEx();
+		MInvSecurity sx = security(stock.getValue() + "X", "Cổ phiếu có phiếu đề xuất", false, null, null);
+		rejected("chặn lệnh không có phiếu đề xuất", trade(px, sx, "B", d(12, 16), d(12, 18), "1000", "20000", "0", "0", "0"), "yêu cầu phiếu đề xuất");
+
+		int role = Env.getAD_Role_ID(ctx);
+		DB.executeUpdateEx("UPDATE AD_Role SET IsCanApproveOwnDoc='N' WHERE AD_Role_ID=?", new Object[] { role }, null);
+		CacheMgt.get().reset();
+		MRole.getDefault(ctx, true);
+		MInvProposal x = proposal(px, sx, "B", d(12, 16), d(12, 18), "10000", "21000");
+		String e = act(x, DocAction.ACTION_Complete);
+		eq("chặn người lập tự duyệt", true, e != null && e.contains("tự duyệt"));
+		int other = DB.getSQLValueEx(null, "SELECT MIN(AD_User_ID) FROM AD_User WHERE AD_Client_ID=? AND AD_User_ID<>?", client, Env.getAD_User_ID(ctx));
+		DB.executeUpdateEx("UPDATE INV_Proposal SET CreatedBy=? WHERE INV_Proposal_ID=?", new Object[] { other, x.get_ID() }, null);
+		x.load(null);
+		eq("cấp trên duyệt phiếu người khác lập", null, act(x, DocAction.ACTION_Complete));
+		eq("phiếu đã duyệt", "CO", x.getDocStatus());
+		eq("số tiền tối đa", n("210000000"), x.amt("AmtMax"));
+		eq("phiếu đề xuất không ghi sổ", 0, DB.getSQLValueEx(null, "SELECT COUNT(*) FROM Fact_Acct WHERE AD_Table_ID=? AND Record_ID=?", x.get_Table_ID(), x.get_ID()));
+
+		MInvTrade t = trade(px, sx, "B", d(12, 16), d(12, 18), "4000", "21500", "0", "0", "0");
+		t.set("INV_Proposal_ID", x.get_ID());
+		rejected("chặn giá mua cao hơn giá tối đa", t, "cao hơn giá tối đa");
+		t = trade(px, sx, "B", d(12, 19), d(12, 23), "4000", "20000", "0", "0", "0");
+		t.set("INV_Proposal_ID", x.get_ID());
+		rejected("chặn phiếu hết hiệu lực", t, "không còn hiệu lực");
+		t = trade(px, sx, "B", d(12, 16), d(12, 18), "6000", "20800", "93600", "0", "0");
+		t.set("INV_Proposal_ID", x.get_ID());
+		ok(t);
+		eq("đã khớp theo phiếu", n("6000"), x.usedQty(0));
+		eq("cột đã khớp trên màn hình", n("6000"), DB.getSQLValueBDEx(null, "SELECT " + MColumn.get(ctx, "INV_Proposal", "QtyUsed").getColumnSQL() + " FROM INV_Proposal WHERE INV_Proposal_ID=?", x.get_ID()));
+		MInvTrade t2 = trade(px, sx, "B", d(12, 17), d(12, 21), "4001", "20900", "0", "0", "0");
+		t2.set("INV_Proposal_ID", x.get_ID());
+		rejected("chặn vượt khối lượng", t2, "còn được 4000");
+		e = act(x, DocAction.ACTION_ReActivate);
+		eq("chặn mở lại phiếu đã có lệnh khớp", true, e != null && e.contains("Đã có lệnh khớp"));
+
+		MInvProposal big = proposal(px, sx, "B", d(12, 17), d(12, 31), "1000000", "21000");
+		DB.executeUpdateEx("UPDATE INV_Proposal SET CreatedBy=? WHERE INV_Proposal_ID=?", new Object[] { other, big.get_ID() }, null);
+		big.load(null);
+		px.set("MaxAmt", n("200000000"));
+		px.saveEx();
+		e = act(big, DocAction.ACTION_Complete);
+		eq("chặn duyệt phiếu vượt hạn mức", true, e != null && e.contains("vượt hạn mức danh mục: đang giữ 124800000"));
+		px.set("MaxAmt", n("0"));
+		px.saveEx();
+		big.load(null);
+		eq("duyệt phiếu lớn", null, act(big, DocAction.ACTION_Complete));
+		BigDecimal cash = t.cashAvailable(bank, d(12, 17));
+		t2 = trade(px, sx, "B", d(12, 17), d(12, 21), "1000000", "20000", "0", "0", "0");
+		t2.set("INV_Proposal_ID", big.get_ID());
+		rejected("chặn mua khi không đủ tiền", t2, "không đủ tiền");
+		say("     tiền dùng được 17/12: " + cash.toBigInteger());
+		eq("đóng phiếu", null, act(x, DocAction.ACTION_Close));
+		t2 = trade(px, sx, "B", d(12, 17), d(12, 21), "100", "20000", "0", "0", "0");
+		t2.set("INV_Proposal_ID", x.get_ID());
+		rejected("chặn dùng phiếu đã đóng", t2, "đã đóng");
+		DB.executeUpdateEx("UPDATE AD_Role SET IsCanApproveOwnDoc='Y' WHERE AD_Role_ID=?", new Object[] { role }, null);
+		CacheMgt.get().reset();
+		MRole.getDefault(ctx, true);
+	}
+
 	@Override
 	protected void run() throws Exception {
 		// Màn hình kiểm tra ô bắt buộc trước beforeSave: ô chỉ đọc mà trống thì người dùng không lưu được
 		eq("ô bắt buộc, chỉ đọc đều có mặc định", 0, DB.getSQLValueEx(null, "SELECT COUNT(*) FROM AD_Column c JOIN AD_Table t ON t.AD_Table_ID=c.AD_Table_ID JOIN AD_Field f ON f.AD_Column_ID=c.AD_Column_ID"
-				+ " WHERE t.TableName IN ('INV_Trade','INV_Event','INV_PeriodEnd') AND c.IsMandatory='Y' AND f.IsReadOnly='Y' AND COALESCE(c.DefaultValue,f.DefaultValue) IS NULL"));
+				+ " WHERE t.TableName IN ('INV_Trade','INV_Event','INV_PeriodEnd','INV_Proposal') AND c.IsMandatory='Y' AND f.IsReadOnly='Y' AND COALESCE(c.DefaultValue,f.DefaultValue) IS NULL"));
 
-		eq("nút xử lý của mỗi chứng từ gắn với quy trình của đúng bảng đó", 3, DB.getSQLValueEx(null, "SELECT COUNT(*) FROM AD_Column c JOIN AD_Table t ON t.AD_Table_ID=c.AD_Table_ID JOIN AD_Process p ON p.AD_Process_ID=c.AD_Process_ID"
-				+ " JOIN AD_Workflow w ON w.AD_Workflow_ID=p.AD_Workflow_ID WHERE t.TableName IN ('INV_Trade','INV_Event','INV_PeriodEnd') AND c.ColumnName='DocAction' AND w.AD_Table_ID=t.AD_Table_ID"));
+		eq("nút xử lý của mỗi chứng từ gắn với quy trình của đúng bảng đó", 4, DB.getSQLValueEx(null, "SELECT COUNT(*) FROM AD_Column c JOIN AD_Table t ON t.AD_Table_ID=c.AD_Table_ID JOIN AD_Process p ON p.AD_Process_ID=c.AD_Process_ID"
+				+ " JOIN AD_Workflow w ON w.AD_Workflow_ID=p.AD_Workflow_ID WHERE t.TableName IN ('INV_Trade','INV_Event','INV_PeriodEnd','INV_Proposal') AND c.ColumnName='DocAction' AND w.AD_Table_ID=t.AD_Table_ID"));
 		master("T" + System.currentTimeMillis() % 100000);
+		deposit(d(10, 1), "10000000000");
 
 		// --- Cổ phiếu: 100.000 x 25.000 + 50.000 x 28.000 = 3,9 tỷ, bình quân 26.000
 		MInvTrade b1 = trade(trading, stock, "B", d(10, 5), d(10, 7), "100000", "25000", "3750000", "0", "0");
@@ -49,7 +120,10 @@ public class InvestTest extends DemoData {
 		eq("mua: phí vào 6356", n("3750000"), gl(b1, "6356"));
 		eq("mua: phải trả 1388", n("-2503750000"), gl(b1, "1388"));
 		MPayment pay = new MPayment(ctx, b1.id("C_Payment_ID"), null);
-		eq("phiếu chi nháp", "DR", pay.getDocStatus());
+		eq("phiếu chi tự hoàn tất", "CO", pay.getDocStatus());
+		eq("phiếu chi: từ tài khoản chứng khoán", bank, pay.getC_BankAccount_ID());
+		eq("phiếu chi: ngày thanh toán, không phải ngày khớp", d(10, 7), pay.getDateTrx());
+		eq("tiền bị giữ ngay ngày khớp", n("7496250000"), b1.cashAvailable(bank, d(10, 5)));
 		eq("phiếu chi: số tiền", n("2503750000"), pay.getPayAmt());
 		eq("phiếu chi: là chi", false, pay.isReceipt());
 		MInvTrade b2 = trade(trading, stock, "B", d(10, 20), d(10, 22), "50000", "28000", "0", "0", "0");
@@ -114,10 +188,10 @@ public class InvestTest extends DemoData {
 		MInvPeriodEnd v3 = periodEnd(trading, "V", d(12, 12));
 		ok(v3);
 		eq("bán hết: dự phòng hoàn nhập hết", n("0"), hold(trading, stock, 12, 12).provision);
-		eq("mở lại lệnh xóa phiếu thu nháp", null, act(v3, DocAction.ACTION_ReActivate));
+		eq("mở lại đánh giá sau lệnh bán", null, act(v3, DocAction.ACTION_ReActivate));
 		int p3 = s3.id("C_Payment_ID");
 		eq("mở lại lệnh bán", null, act(s3, DocAction.ACTION_ReActivate));
-		eq("phiếu thu nháp đã xóa", 0, DB.getSQLValueEx(null, "SELECT COUNT(*) FROM C_Payment WHERE C_Payment_ID=?", p3));
+		eq("phiếu thu của lệnh bán tự đảo", "RE", new MPayment(ctx, p3, null).getDocStatus());
 		ok(s3);
 		ok(v3);
 
@@ -158,26 +232,21 @@ public class InvestTest extends DemoData {
 		eq("số dư đầu: không tạo phiếu thu chi", 0, open.id("C_Payment_ID"));
 		eq("số dư đầu: dự phòng", n("1000000"), hold(trading, bondT, 11, 2).provision);
 
-		// --- Phiếu chi hoàn tất thì tài khoản bù trừ về 0
-		pay.setDocAction(DocAction.ACTION_Complete);
-		pay.processIt(DocAction.ACTION_Complete);
-		pay.saveEx();
-		eq("phiếu chi hoàn tất", "CO", pay.getDocStatus());
+		// --- Tới ngày thanh toán thì tài khoản bù trừ về 0
 		BigDecimal payGl = DB.getSQLValueBDEx(null, "SELECT COALESCE(SUM(AmtAcctDr-AmtAcctCr),0) FROM Fact_Acct WHERE AD_Table_ID=335 AND Record_ID=? AND Account_ID=?", pay.get_ID(), ev("1388"));
 		eq("bù trừ 1388 của lệnh mua", n("0"), payGl.add(gl(b1, "1388")));
 
-		// --- Lệnh có phiếu thu đã hoàn tất: chặn mở lại; đảo phiếu xong thì mở được
-		MPayment rc = new MPayment(ctx, mt.id("C_Payment_ID"), null);
-		rc.setDocAction(DocAction.ACTION_Complete);
-		rc.processIt(DocAction.ACTION_Complete);
-		rc.saveEx();
+		// --- Phiếu thu đã đối chiếu sổ phụ: chặn mở lại; bỏ đối chiếu thì mở được, phiếu tự đảo
+		int rc = mt.id("C_Payment_ID");
+		DB.executeUpdateEx("UPDATE C_Payment SET IsReconciled='Y' WHERE C_Payment_ID=?", new Object[] { rc }, null);
 		re = act(mt, DocAction.ACTION_ReActivate);
-		eq("chặn mở lại khi phiếu thu đã hoàn tất", true, re != null && re.contains("đảo phiếu"));
-		rc.setDocAction(DocAction.ACTION_Reverse_Correct);
-		eq("đảo phiếu thu", true, rc.processIt(DocAction.ACTION_Reverse_Correct));
-		rc.saveEx();
-		eq("mở lại sau khi đảo phiếu", null, act(mt, DocAction.ACTION_ReActivate));
+		eq("chặn mở lại khi phiếu thu đã đối chiếu", true, re != null && re.contains("đối chiếu"));
+		DB.executeUpdateEx("UPDATE C_Payment SET IsReconciled='N' WHERE C_Payment_ID=?", new Object[] { rc }, null);
+		eq("mở lại sau khi bỏ đối chiếu", null, act(mt, DocAction.ACTION_ReActivate));
+		eq("phiếu thu tự đảo", "RE", new MPayment(ctx, rc, null).getDocStatus());
 		ok(mt);
+
+		proposals();
 
 		// --- Đối chiếu sổ cái với sổ chi tiết
 		for (Object[] x : new Object[][] { { trading, stock, "1211" }, { htm, bondH, "1282" } }) {

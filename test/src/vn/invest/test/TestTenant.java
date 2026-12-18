@@ -70,6 +70,16 @@ public class TestTenant extends DemoData {
 		ba.setBankAccountType(MBankAccount.BANKACCOUNTTYPE_Checking);
 		ba.setC_Currency_ID(VND);
 		ba.saveEx();
+		// Tài khoản tiền mở tại công ty chứng khoán: mọi lệnh mua bán trừ, cộng tiền ở đây
+		MBankAccount ck = new MBankAccount(ctx, 0, null);
+		ck.setAD_Org_ID(ba.getAD_Org_ID());
+		ck.setC_Bank_ID(b.get_ID());
+		ck.setValue("MAU-CK");
+		ck.setName("Tài khoản chứng khoán");
+		ck.setAccountNo("CK-0000");
+		ck.setBankAccountType(MBankAccount.BANKACCOUNTTYPE_Checking);
+		ck.setC_Currency_ID(VND);
+		ck.saveEx();
 		say("Đã tạo tenant " + name);
 	}
 }

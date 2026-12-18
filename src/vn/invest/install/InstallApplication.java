@@ -33,7 +33,7 @@ public class InstallApplication implements IApplication {
 	protected Properties ctx;
 	/** Tenant đang cài */
 	private int client;
-	static final String[] DOC_TABLES = { "INV_Trade", "INV_Event", "INV_PeriodEnd" };
+	static final String[] DOC_TABLES = { "INV_Trade", "INV_Event", "INV_PeriodEnd", "INV_Proposal" };
 
 	@Override public void stop() {}
 
@@ -73,7 +73,7 @@ public class InstallApplication implements IApplication {
 	static class Col {
 		String name, label, flags, def, logic;
 		int ref, refValue, len;
-		String listName;
+		String listName, sql, valRule;
 	}
 
 	static Col c(String name, String label, int ref, int len, String flags, String def) {
@@ -95,10 +95,14 @@ public class InstallApplication implements IApplication {
 		return c;
 	}
 	static Col when(String logic, Col c) { c.logic = logic; return c; }
+	/** Cột ảo: không có trong bảng thật, tính bằng câu SQL mỗi khi đọc */
+	static Col virtual(Col c, String sql) { c.sql = sql; return c; }
+	static Col yesNo(String name, String label, String def) { return c(name, label, YESNO, 1, "M", def); }
 
 	static final String[][] LISTS = {
 		{ "INV Loại chứng khoán", "S", "Cổ phiếu", "B", "Trái phiếu" },
 		{ "INV Phân loại danh mục", "T", "Kinh doanh", "H", "Nắm giữ đến đáo hạn" },
+		{ "INV Chiều đề xuất", "B", "Mua", "S", "Bán" },
 		{ "INV Loại giao dịch", "B", "Mua", "S", "Bán", "M", "Đáo hạn trái phiếu", "O", "Số dư đầu (không ghi sổ)" },
 		{ "INV Loại sự kiện", "D", "Cổ tức tiền", "K", "Cổ phiếu thưởng / cổ tức cổ phiếu", "C", "Coupon trái phiếu" },
 		{ "INV Loại cuối kỳ", "V", "Đánh giá và dự phòng", "A", "Dự thu lãi và phân bổ" },
@@ -119,10 +123,12 @@ public class InstallApplication implements IApplication {
 		Col a = c("DocAction", "Xử lý chứng từ", BUTTON, 2, "M", "CO");
 		a.refValue = 135;
 		l.add(a);
-		Col p = c("Posted", "Ghi sổ", BUTTON, 1, "M", "N");
-		p.refValue = 234;
-		p.logic = "@Processed@=Y & @#ShowAcct@=Y";
-		l.add(p);
+		if (!docBaseType.equals("IVR")) { // phiếu đề xuất không ghi sổ
+			Col p = c("Posted", "Ghi sổ", BUTTON, 1, "M", "N");
+			p.refValue = 234;
+			p.logic = "@Processed@=Y & @#ShowAcct@=Y";
+			l.add(p);
+		}
 		l.add(c("Processed", "Đã xử lý", YESNO, 1, "MH", "N"));
 		l.add(c("Processing", "Đang xử lý", YESNO, 1, "H", "N"));
 		l.add(c("ProcessedOn", "Xử lý lúc", NUMBER, 20, "H", null));
@@ -149,6 +155,7 @@ public class InstallApplication implements IApplication {
 		docBaseType("IVT", "Đầu tư: giao dịch");
 		docBaseType("IVE", "Đầu tư: sự kiện quyền");
 		docBaseType("IVP", "Đầu tư: cuối kỳ");
+		docBaseType("IVR", "Đầu tư: phiếu đề xuất");
 
 		String bond = "@SecurityType@='B'";
 		int tSec = table("INV_Security", "Mã chứng khoán", false, true,
@@ -165,7 +172,8 @@ public class InstallApplication implements IApplication {
 				list("PortfolioClass", "Phân loại", "INV Phân loại danh mục", "MS", "T"),
 				amt("MaxAmt", "Hạn mức giá vốn (0 = không giới hạn)", ""),
 				c("C_BPartner_ID", "Công ty chứng khoán", SEARCH, 22, "M", null),
-				fk("C_BankAccount_ID", "Tài khoản ngân hàng", "M"),
+				fk("C_BankAccount_ID", BANK_LABEL, "M"),
+				yesNo("IsCheckCash", "Chặn mua khi không đủ tiền", "Y"), yesNo("IsRequireProposal", "Mua bán phải theo phiếu đề xuất", "N"),
 				fk("C_Charge_ID", "Khoản bù trừ thanh toán", "M"),
 				acct("AssetAcct_ID", "TK chứng khoán (121/128)"), acct("FeeAcct_ID", "TK phí, thuế giao dịch (635)"),
 				acct("GainAcct_ID", "TK lãi bán (515)"), acct("LossAcct_ID", "TK lỗ bán (635)"),
@@ -175,9 +183,21 @@ public class InstallApplication implements IApplication {
 		int tPrice = table("INV_Price", "Giá thị trường", false, true,
 				fk("INV_Security_ID", "Mã chứng khoán", "MPI"), dt("PriceDate", "Ngày", "MIS", "@#Date@"),
 				c("ClosePrice", "Giá đóng cửa", PRICE, 22, "M", null));
+		int tProp = table("INV_Proposal", "Phiếu đề xuất đầu tư", true, true, docCols("IVR",
+				list("TradeType", "Mua hay bán", "INV Chiều đề xuất", "MS", "B"),
+				fk("INV_Security_ID", "Mã chứng khoán", "MS"),
+				dt("DateAcct", "Ngày đề xuất", "MS", "@#Date@"), dt("DateValid", "Hiệu lực đến", "M", null),
+				c("QtyMax", "Khối lượng tối đa", QTY, 22, "M", null),
+				c("PriceLimit", "Giá giới hạn (mua: tối đa, bán: tối thiểu)", PRICE, 22, "M", null),
+				amt("AmtMax", "Số tiền tối đa", "MR"),
+				virtual(c("QtyUsed", "Đã khớp", QTY, 22, "R", null),
+						"(SELECT COALESCE(SUM(t.Qty),0) FROM INV_Trade t WHERE t.INV_Proposal_ID=INV_Proposal.INV_Proposal_ID AND t.DocStatus IN ('CO','CL'))")));
+		Col prop = c("INV_Proposal_ID", "Phiếu đề xuất", TABLEDIR, 22, "", null);
+		prop.logic = "@TradeType@='B' | @TradeType@='S'";
+		prop.valRule = "INV_Proposal.DocStatus='CO' AND INV_Proposal.INV_Portfolio_ID=@INV_Portfolio_ID@ AND INV_Proposal.INV_Security_ID=@INV_Security_ID@ AND INV_Proposal.TradeType='@TradeType@'";
 		int tTrade = table("INV_Trade", "Giao dịch đầu tư", true, true, docCols("IVT",
 				list("TradeType", "Loại giao dịch", "INV Loại giao dịch", "MS", "B"),
-				fk("INV_Security_ID", "Mã chứng khoán", "MS"),
+				fk("INV_Security_ID", "Mã chứng khoán", "MS"), prop,
 				dt("DateAcct", "Ngày giao dịch", "MS", "@#Date@"), dt("DateSettle", "Ngày thanh toán", "M", "@#Date@"),
 				c("Qty", "Số lượng", QTY, 22, "M", null), c("Price", "Giá", PRICE, 22, "M", "0"),
 				when("@TradeType@!'O'", amt("FeeAmt", "Phí giao dịch", "M")), when("@TradeType@!'O'", amt("TaxAmt", "Thuế", "M")),
@@ -221,13 +241,39 @@ public class InstallApplication implements IApplication {
 				c("MarketPrice", "Giá thị trường", PRICE, 22, "", null), amt("MarketAmt", "Giá trị thị trường", ""), amt("GainLossAmt", "Lãi/lỗ chưa thực hiện", ""));
 
 		int wTrade = window("Giao dịch đầu tư", "T", new int[] { tTrade }, "N");
+		int wProp = window("Phiếu đề xuất đầu tư", "T", new int[] { tProp, tTrade }, "NY");
 		int wEvent = window("Sự kiện quyền chứng khoán", "T", new int[] { tEvent }, "N");
 		int wEnd = window("Đánh giá và dự thu cuối kỳ", "T", new int[] { tEnd, tLine }, "NY");
 		int wPort = window("Danh mục đầu tư", "M", new int[] { tPort, tHold, tMove }, "NYY");
 		int wSec = window("Mã chứng khoán và giá", "M", new int[] { tSec, tPrice }, "NN");
-		menu(wPort, wTrade, wEvent, wEnd, wSec);
+		menu(wProp, wPort, wTrade, wEvent, wEnd, wSec);
+		relabel("INV_Portfolio", "C_BankAccount_ID", BANK_LABEL);
 		CacheMgt.get().reset();
-		tenant(new int[] { wTrade, wEvent, wEnd, wPort, wSec });
+		tenant(new int[] { wTrade, wEvent, wEnd, wPort, wSec, wProp });
+	}
+
+	static final String BANK_LABEL = "Tài khoản tiền tại công ty chứng khoán";
+
+	/** Bản 1.0 gọi ô này là "Tài khoản ngân hàng", dễ hiểu nhầm là tài khoản ngân hàng của công ty */
+	void relabel(String table, String column, String label) {
+		DB.executeUpdateEx("UPDATE AD_Column SET Name=? WHERE AD_Table_ID=(SELECT AD_Table_ID FROM AD_Table WHERE TableName=?) AND ColumnName=?", new Object[] { label, table, column }, null);
+		String col = "(SELECT c.AD_Column_ID FROM AD_Column c JOIN AD_Table t ON t.AD_Table_ID=c.AD_Table_ID WHERE t.TableName=? AND c.ColumnName=?)";
+		DB.executeUpdateEx("UPDATE AD_Field SET Name=? WHERE AD_Column_ID=" + col, new Object[] { label, table, column }, null);
+		// Người dùng tiếng Việt đọc nhãn ở bảng dịch, không ở bảng gốc
+		DB.executeUpdateEx("UPDATE AD_Column_Trl SET Name=? WHERE AD_Column_ID=" + col, new Object[] { label, table, column }, null);
+		DB.executeUpdateEx("UPDATE AD_Field_Trl SET Name=? WHERE AD_Field_ID IN (SELECT AD_Field_ID FROM AD_Field WHERE AD_Column_ID=" + col + ")", new Object[] { label, table, column }, null);
+	}
+
+	int valRule(String name, String code) {
+		int id = DB.getSQLValueEx(null, "SELECT AD_Val_Rule_ID FROM AD_Val_Rule WHERE Name=?", name);
+		if (id > 0) return id;
+		MValRule r = new MValRule(ctx, 0, null);
+		r.setName(name);
+		r.setType("S");
+		r.setCode(code);
+		r.setEntityType(ET);
+		r.saveEx();
+		return r.get_ID();
 	}
 
 	// ---------- Từ điển ----------
@@ -272,6 +318,8 @@ public class InstallApplication implements IApplication {
 
 	/** Nhãn tiếng Việt của từng cột, dùng khi tạo trường trên cửa sổ */
 	private final java.util.Map<String, Col> specs = new java.util.HashMap<>();
+	/** Thứ tự khai báo của từng cột: cột thêm ở bản sau vẫn hiện đúng chỗ trên màn hình */
+	private final java.util.Map<String, Integer> order = new java.util.HashMap<>();
 
 	int table(String name, String label, boolean document, boolean physical, Col... own) throws Exception {
 		int id = DB.getSQLValueEx(null, "SELECT AD_Table_ID FROM AD_Table WHERE TableName=?", name);
@@ -289,6 +337,7 @@ public class InstallApplication implements IApplication {
 			t.saveEx();
 			id = t.get_ID();
 		}
+		boolean exists = physical && DB.getSQLValueEx(null, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='adempiere' AND table_name=?", name.toLowerCase()) > 0;
 		List<Col> all = new ArrayList<>();
 		all.add(c(name + "_ID", label, KEY, 22, "MKH", null));
 		Col client = c("AD_Client_ID", "Tenant", TABLEDIR, 22, "MXH", "@#AD_Client_ID@"), org = c("AD_Org_ID", "Đơn vị", TABLEDIR, 22, document ? "MXR" : "MX", "@#AD_Org_ID@");
@@ -305,6 +354,7 @@ public class InstallApplication implements IApplication {
 		all.add(ub);
 		if (physical) all.add(c(name + "_UU", label + " UUID", UUID, 36, "H", null));
 		int ident = 1;
+		for (Col c : all) order.put(name + "." + c.name, order.size());
 		for (Col c : all) {
 			int n = c.flags.contains("I") ? ident++ : 0;
 			if (DB.getSQLValueEx(null, "SELECT COUNT(*) FROM AD_Column WHERE AD_Table_ID=? AND ColumnName=?", id, c.name) > 0) {
@@ -347,10 +397,24 @@ public class InstallApplication implements IApplication {
 			if (c.name.equals("DocAction")) m.setAD_Process_ID(docProcess(name));
 			if (c.ref == BUTTON) m.setIsToolbarButton("N");
 			if (name.equals("INV_PeriodEndLine") && c.flags.contains("P")) m.setFKConstraintType("C");
+			if (c.sql != null) m.setColumnSQL(c.sql);
+			if (c.valRule != null) m.setAD_Val_Rule_ID(valRule(name + "." + c.name, c.valRule));
 			m.saveEx();
+			// Nâng cấp: bảng đã có từ bản trước thì thêm cột vào bảng thật
+			if (exists && c.sql == null) {
+				MTable t = new MTable(ctx, id, null);
+				DB.executeUpdateEx("ALTER TABLE " + name + " ADD COLUMN " + m.getSQLDDL(), null);
+				try (Connection cn = DB.getConnection()) {
+					String fk = MColumn.getForeignKeyConstraint(cn.getMetaData(), t, m);
+					if (fk != null && fk.length() > 0) DB.executeUpdateEx("ALTER TABLE " + name + " ADD " + fk, null);
+				}
+				say("Thêm cột " + name + "." + c.name);
+				// Danh mục có từ bản 1.0 giữ cách chạy cũ: tiền của nó có thể vào bằng bút toán (số dư đầu), máy không tính được
+				if (c.name.equals("IsCheckCash")) DB.executeUpdateEx("UPDATE " + name + " SET IsCheckCash='N'", null);
+			}
 		}
 		if (!physical) createView();
-		else if (DB.getSQLValueEx(null, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='adempiere' AND table_name=?", name.toLowerCase()) == 0) {
+		else if (!exists) {
 			MTable t = new MTable(ctx, id, null);
 			DB.executeUpdateEx(t.getSQLCreate(), null);
 			try (Connection cn = DB.getConnection()) {
@@ -460,6 +524,10 @@ public class InstallApplication implements IApplication {
 				tab.setIsReadOnly(ro);
 				tab.setIsInsertRecord(!ro);
 				tab.setEntityType(ET);
+				// Bảng con không có cột đánh dấu cha (ví dụ lệnh theo phiếu đề xuất) thì nối bằng cột khóa của bảng cha
+				MTable parent = new MTable(ctx, tables[0], null);
+				MColumn link = t.getColumn(parent.getTableName() + "_ID");
+				if (i > 0 && link != null && !link.isParent()) tab.setAD_Column_ID(link.get_ID());
 				if (t.getColumn("DateAcct") != null) tab.setOrderByClause(t.getTableName() + ".DateAcct DESC," + t.getTableName() + "." + t.getTableName() + "_ID DESC");
 				if (t.getTableName().equals("INV_Price")) tab.setOrderByClause("INV_Price.PriceDate DESC");
 				tab.saveEx();
@@ -470,10 +538,11 @@ public class InstallApplication implements IApplication {
 	}
 
 	void fields(MTab tab, MTable t) {
-		int seq = 0, side = 0;
 		// getColumns trả về theo bảng chữ cái; trên màn hình cần theo thứ tự khai báo
 		MColumn[] columns = t.getColumns(true).clone();
-		java.util.Arrays.sort(columns, java.util.Comparator.comparingInt(MColumn::getAD_Column_ID));
+		java.util.Arrays.sort(columns, java.util.Comparator.comparingInt((MColumn m) -> order.getOrDefault(t.getTableName() + "." + m.getColumnName(), Integer.MAX_VALUE))
+				.thenComparingInt(MColumn::getAD_Column_ID));
+		boolean added = false;
 		for (MColumn m : columns) {
 			if (DB.getSQLValueEx(null, "SELECT COUNT(*) FROM AD_Field WHERE AD_Tab_ID=? AND AD_Column_ID=?", tab.get_ID(), m.get_ID()) > 0) continue;
 			if (m.isUUIDColumn() || m.getColumnName().startsWith("Created") || m.getColumnName().startsWith("Updated")) continue;
@@ -486,7 +555,18 @@ public class InstallApplication implements IApplication {
 			boolean show = c != null && !c.flags.contains("H") && !(tab.getTabLevel() > 0 && m.isParent());
 			f.setIsDisplayed(show);
 			f.setIsDisplayedGrid(show);
-			if (show) {
+			f.saveEx();
+			added = true;
+		}
+		if (!added) return;
+		// Xếp lại vị trí mọi trường, kể cả trường có từ bản trước
+		int seq = 0, side = 0;
+		for (MColumn m : columns) {
+			int fid = DB.getSQLValueEx(null, "SELECT AD_Field_ID FROM AD_Field WHERE AD_Tab_ID=? AND AD_Column_ID=?", tab.get_ID(), m.get_ID());
+			Col c = specs.get(t.getTableName() + "." + m.getColumnName());
+			if (fid <= 0 || c == null || c.flags.contains("H") || (tab.getTabLevel() > 0 && m.isParent())) continue;
+			MField f = new MField(ctx, fid, null);
+			{
 				boolean wide = m.getColumnName().equals("Description");
 				if (wide) side = 0;
 				f.setSeqNo(seq += 10);
@@ -548,7 +628,7 @@ public class InstallApplication implements IApplication {
 			grant("AD_Workflow", DB.getSQLValueEx(null, "SELECT AD_Workflow_ID FROM AD_Process WHERE AD_Process_ID=?", p));
 		}
 		Env.setContext(ctx, Env.AD_CLIENT_ID, client);
-		String[][] types = { { "IVT", "Giao dịch đầu tư", "DTG" }, { "IVE", "Sự kiện quyền chứng khoán", "DTS" }, { "IVP", "Đầu tư cuối kỳ", "DTC" } };
+		String[][] types = { { "IVT", "Giao dịch đầu tư", "DTG" }, { "IVE", "Sự kiện quyền chứng khoán", "DTS" }, { "IVP", "Đầu tư cuối kỳ", "DTC" }, { "IVR", "Phiếu đề xuất đầu tư", "DXDT" } };
 		int gl = DB.getSQLValueEx(null, "SELECT MIN(GL_Category_ID) FROM GL_Category WHERE AD_Client_ID=? AND IsDefault='Y'", client);
 		for (String[] t : types) {
 			if (DB.getSQLValueEx(null, "SELECT COUNT(*) FROM C_DocType WHERE AD_Client_ID=? AND DocBaseType=?", client, t[0]) == 0) {

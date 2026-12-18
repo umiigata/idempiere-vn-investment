@@ -33,7 +33,8 @@ public class MInvTrade extends InvDoc {
 		require(s.isBond() || interest.signum() == 0, "Chỉ trái phiếu mới có lãi dồn tích");
 		require(p.isTrading() || s.isBond(), "Danh mục nắm giữ đến đáo hạn chỉ nhận trái phiếu");
 		require(!date("DateSettle").before(getDateAcct()), "Ngày thanh toán không được trước ngày giao dịch");
-		requireChronological(s.get_ID());
+		requireChronological(s.get_ID()); // trước mọi kiểm tra khác: ghi lùi ngày làm sai giá vốn của các chứng từ sau
+		checkProposal();
 		if (TYPE_Maturity.equals(str("TradeType"))) {
 			require(s.isBond() && !getDateAcct().before(s.date("MaturityDate")), "Chưa đến ngày đáo hạn");
 			price = s.amt("FaceValue");
@@ -63,6 +64,11 @@ public class MInvTrade extends InvDoc {
 			set("AccruedInterestAmt", zero());
 			set("GainLossAmt", zero());
 			set("NetAmt", gross.add(interest).add(fees));
+			if (p.isCheckCash()) {
+				BigDecimal cash = cashAvailable(p.id("C_BankAccount_ID"), getDateAcct());
+				require(cash.compareTo(amt("NetAmt")) >= 0, "Tài khoản tại công ty chứng khoán không đủ tiền: còn " + cash.toBigInteger() + ", lệnh cần " + amt("NetAmt").toBigInteger()
+						+ ". Chuyển thêm tiền vào tài khoản trước khi đặt lệnh");
+			}
 		} else {
 			Holding h = Holding.at(p.get_ID(), s.get_ID(), getDateAcct(), get_TrxName());
 			require(qty.compareTo(h.qty) <= 0, "Không đủ số lượng: đang giữ " + h.qty.stripTrailingZeros().toPlainString() + ", cần " + qty.stripTrailingZeros().toPlainString());
@@ -75,6 +81,31 @@ public class MInvTrade extends InvDoc {
 			require(net.signum() >= 0, "Phí và thuế lớn hơn tiền bán");
 			set("NetAmt", net);
 		}
+	}
+
+	/** Lệnh mua, bán phải nằm trong khung của phiếu đề xuất đã duyệt: cùng danh mục, mã, chiều, còn hiệu lực, đúng giá, chưa vượt số lượng. */
+	private void checkProposal() {
+		String type = str("TradeType");
+		if (!isBuy() && !TYPE_Sell.equals(type)) {
+			set("INV_Proposal_ID", null);
+			return;
+		}
+		int id = id("INV_Proposal_ID");
+		if (id <= 0) {
+			require(!portfolio().isRequireProposal(), "Danh mục này yêu cầu phiếu đề xuất đầu tư đã duyệt");
+			return;
+		}
+		MInvProposal x = new MInvProposal(getCtx(), id, get_TrxName());
+		String no = x.getDocumentNo();
+		require(STATUS_Completed.equals(x.getDocStatus()), "Phiếu đề xuất " + no + " chưa được duyệt hoặc đã đóng");
+		require(x.id("INV_Portfolio_ID") == id("INV_Portfolio_ID") && x.id("INV_Security_ID") == id("INV_Security_ID") && type.equals(x.str("TradeType")),
+				"Phiếu đề xuất " + no + " không cùng danh mục, mã hoặc chiều mua bán");
+		require(!getDateAcct().before(x.getDateAcct()) && !getDateAcct().after(x.date("DateValid")), "Phiếu đề xuất " + no + " không còn hiệu lực vào ngày giao dịch");
+		BigDecimal limit = x.amt("PriceLimit"), price = amt("Price");
+		require(isBuy() ? price.compareTo(limit) <= 0 : price.compareTo(limit) >= 0,
+				(isBuy() ? "Giá mua " + price.toBigInteger() + " cao hơn giá tối đa " : "Giá bán " + price.toBigInteger() + " thấp hơn giá tối thiểu ") + limit.toBigInteger() + " của phiếu " + no);
+		BigDecimal left = x.amt("QtyMax").subtract(x.usedQty(get_ID()));
+		require(amt("Qty").compareTo(left) <= 0, "Vượt khối lượng của phiếu " + no + ": còn được " + left.stripTrailingZeros().toPlainString());
 	}
 
 	@Override

@@ -20,6 +20,7 @@ public class DemoData extends InstallApplication {
 	protected int client, org;
 	protected MInvPortfolio trading, htm;
 	protected MInvSecurity stock, bondT, bondH;
+	protected int bank, companyBank, transferCharge;
 
 	@Override
 	public Object start(IApplicationContext c) throws Exception {
@@ -43,6 +44,7 @@ public class DemoData extends InstallApplication {
 			return;
 		}
 		master("MAU");
+		deposit(d(10, 1), "10000000000");
 		ok(trade(trading, stock, "B", d(10, 5), d(10, 7), "100000", "25000", "3750000", "0", "0"));
 		ok(trade(trading, stock, "B", d(10, 20), d(10, 22), "50000", "28000", "2100000", "0", "0"));
 		ok(event(trading, stock, "D", d(10, 26), d(11, 10), "AmtPerUnit", "1000"));
@@ -114,12 +116,58 @@ public class DemoData extends InstallApplication {
 			MAccount a = MAccount.get(ctx, client, 0, as, ev("1388"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null);
 			DB.executeUpdateEx("UPDATE C_Charge_Acct SET Ch_Expense_Acct=? WHERE C_Charge_ID=? AND C_AcctSchema_ID=?", new Object[] { a.get_ID(), charge, as }, null);
 		}
-		int bank = DB.getSQLValueEx(null, "SELECT MIN(C_BankAccount_ID) FROM C_BankAccount WHERE AD_Client_ID=? AND C_Currency_ID=?", client, Env.getContextAsInt(ctx, Env.C_CURRENCY_ID));
+		int cur = Env.getContextAsInt(ctx, Env.C_CURRENCY_ID);
+		bank = DB.getSQLValueEx(null, "SELECT MIN(C_BankAccount_ID) FROM C_BankAccount WHERE AD_Client_ID=? AND C_Currency_ID=? AND Value='MAU-CK'", client, cur);
+		companyBank = DB.getSQLValueEx(null, "SELECT MIN(C_BankAccount_ID) FROM C_BankAccount WHERE AD_Client_ID=? AND C_Currency_ID=? AND C_BankAccount_ID<>?", client, cur, bank);
+		transferCharge = DB.getSQLValueEx(null, "SELECT C_Charge_ID FROM C_Charge WHERE AD_Client_ID=? AND Name='Chuyển tiền nội bộ (mẫu)'", client);
+		if (transferCharge <= 0) {
+			MCharge ch = new MCharge(ctx, 0, null);
+			ch.setAD_Org_ID(0);
+			ch.setName("Chuyển tiền nội bộ (mẫu)");
+			ch.setC_TaxCategory_ID(DB.getSQLValueEx(null, "SELECT MIN(C_TaxCategory_ID) FROM C_TaxCategory WHERE AD_Client_ID=?", client));
+			ch.setChargeAmt(BigDecimal.ZERO);
+			ch.saveEx();
+			transferCharge = ch.get_ID();
+		}
 		trading = portfolio("KD-" + suffix, "Cổ phiếu kinh doanh (mẫu)", "T", "1211", bp, charge, bank);
 		htm = portfolio("DH-" + suffix, "Trái phiếu nắm giữ đến đáo hạn (mẫu)", "H", "1282", bp, charge, bank);
 		stock = security("CP-" + suffix, "Cổ phiếu mẫu", false, null, null);
 		bondT = null;
 		bondH = security("TP-" + suffix, "Trái phiếu mẫu 10%/năm", true, "100000", d(12, 31));
+	}
+
+	/** Chuyển tiền từ tài khoản ngân hàng của công ty sang tài khoản tại công ty chứng khoán: một phiếu chi, một phiếu thu */
+	protected void deposit(Timestamp date, String amount) {
+		for (boolean in : new boolean[] { false, true }) {
+			MPayment p = new MPayment(ctx, 0, null);
+			p.setAD_Org_ID(org);
+			p.setC_DocType_ID(in);
+			p.setC_BankAccount_ID(in ? bank : companyBank);
+			p.setC_BPartner_ID(DB.getSQLValueEx(null, "SELECT C_BPartner_ID FROM C_BPartner WHERE AD_Client_ID=? AND Value='CTCK'", client));
+			p.setC_Charge_ID(transferCharge);
+			p.setTenderType(MPayment.TENDERTYPE_DirectDeposit);
+			p.setAmount(Env.getContextAsInt(ctx, Env.C_CURRENCY_ID), n(amount));
+			p.setDateTrx(date);
+			p.setDateAcct(date);
+			p.setDescription("Chuyển tiền sang tài khoản chứng khoán");
+			p.saveEx();
+			p.setDocAction(DocAction.ACTION_Complete);
+			if (!p.processIt(DocAction.ACTION_Complete)) throw new IllegalStateException("chuyển tiền: " + p.getProcessMsg());
+			p.saveEx();
+		}
+	}
+
+	protected MInvProposal proposal(MInvPortfolio p, MInvSecurity s, String type, Timestamp date, Timestamp valid, String qty, String limit) {
+		MInvProposal x = new MInvProposal(ctx, 0, null);
+		x.set("INV_Portfolio_ID", p.get_ID());
+		x.set("INV_Security_ID", s.get_ID());
+		x.set("TradeType", type);
+		x.set("DateAcct", date);
+		x.set("DateValid", valid);
+		x.set("QtyMax", n(qty));
+		x.set("PriceLimit", n(limit));
+		x.saveEx();
+		return x;
 	}
 
 	protected MInvPortfolio portfolio(String value, String name, String cls, String asset, int bp, int charge, int bank) {

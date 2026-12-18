@@ -15,7 +15,7 @@ quyen() { sql "SELECT (SELECT COUNT(*) FROM ad_window_access a JOIN ad_window w 
 vai_tro() { sql "SELECT COUNT(*) FROM ad_role WHERE ad_client_id=$1 AND isactive='Y' AND ismanual='N'"; }
 ./run.sh tenant "$DB" "$T"; ID="$(sql "SELECT ad_client_id FROM ad_client WHERE name='$T'")"
 ./run.sh cai "$DB" "$T"
-n="$(vai_tro "$ID")"; mong="$((5 * n))/$((3 * n))/$((3 * n))"
+n="$(vai_tro "$ID")"; mong="$((6 * n))/$((4 * n))/$((4 * n))"
 bang "tenant đang cài có đủ quyền" "$(quyen "$ID")" "$mong"
 bang "tenant khác không tự có quyền" "$(quyen 11)" "0/0/0"
 ./run.sh test "$DB" "$T"
@@ -25,6 +25,6 @@ truoc="$(sql "$dem")"; ./run.sh cai "$DB" "$T"; bang "số bản ghi giữ nguy�
 echo "== Cài cho tenant thứ hai: tenant thứ nhất không mất quyền"
 ./run.sh cai "$DB" GardenWorld
 bang "tenant thứ nhất còn đủ quyền" "$(quyen "$ID")" "$mong"
-n="$(vai_tro 11)"; bang "tenant thứ hai có đủ quyền" "$(quyen 11)" "$((5 * n))/$((3 * n))/$((3 * n))"
+n="$(vai_tro 11)"; bang "tenant thứ hai có đủ quyền" "$(quyen 11)" "$((6 * n))/$((4 * n))/$((4 * n))"
 if ./run.sh cai "$DB" "Không có tenant này" >/dev/null 2>&1; then echo "SAI  phải báo lỗi khi sai tên tenant"; exit 1; fi
 echo "TẤT CẢ ĐẠT"

@@ -24,6 +24,7 @@ public class InvestFactory implements IModelFactory, IDocFactory {
 		case MInvTrade.Table_Name: return MInvTrade.class;
 		case MInvEvent.Table_Name: return MInvEvent.class;
 		case MInvPeriodEnd.Table_Name: return MInvPeriodEnd.class;
+		case MInvProposal.Table_Name: return MInvProposal.class;
 		default: return null;
 		}
 	}
@@ -36,6 +37,7 @@ public class InvestFactory implements IModelFactory, IDocFactory {
 		case MInvTrade.Table_Name: return new MInvTrade(Env.getCtx(), id, trx);
 		case MInvEvent.Table_Name: return new MInvEvent(Env.getCtx(), id, trx);
 		case MInvPeriodEnd.Table_Name: return new MInvPeriodEnd(Env.getCtx(), id, trx);
+		case MInvProposal.Table_Name: return new MInvProposal(Env.getCtx(), id, trx);
 		default: return null;
 		}
 	}
@@ -48,6 +50,7 @@ public class InvestFactory implements IModelFactory, IDocFactory {
 		case MInvTrade.Table_Name: return new MInvTrade(Env.getCtx(), rs, trx);
 		case MInvEvent.Table_Name: return new MInvEvent(Env.getCtx(), rs, trx);
 		case MInvPeriodEnd.Table_Name: return new MInvPeriodEnd(Env.getCtx(), rs, trx);
+		case MInvProposal.Table_Name: return new MInvProposal(Env.getCtx(), rs, trx);
 		default: return null;
 		}
 	}

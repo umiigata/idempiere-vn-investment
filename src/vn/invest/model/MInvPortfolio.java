@@ -14,6 +14,10 @@ public class MInvPortfolio extends InvPO {
 	@Override protected String tableName() { return Table_Name; }
 
 	public boolean isTrading() { return CLASS_Trading.equals(str("PortfolioClass")); }
+	/** Lệnh mua, bán phải theo một phiếu đề xuất đã duyệt */
+	public boolean isRequireProposal() { return get_ValueAsBoolean("IsRequireProposal"); }
+	/** Chặn lệnh mua khi tài khoản tại công ty chứng khoán không đủ tiền. Tắt với tài khoản ký quỹ (margin) */
+	public boolean isCheckCash() { return get_ValueAsBoolean("IsCheckCash"); }
 
 	@Override
 	protected boolean beforeSave(boolean newRecord) {

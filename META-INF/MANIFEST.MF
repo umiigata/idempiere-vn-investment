@@ -2,7 +2,7 @@ Manifest-Version: 1.0
 Bundle-ManifestVersion: 2
 Bundle-Name: iDempiere Vietnam Investment
 Bundle-SymbolicName: vn.invest;singleton:=true
-Bundle-Version: 1.0.0
+Bundle-Version: 1.1.0
 Bundle-RequiredExecutionEnvironment: JavaSE-17
 Bundle-ActivationPolicy: lazy
 Require-Bundle: org.adempiere.base,org.idempiere.acct,org.eclipse.equinox.app,org.eclipse.core.runtime

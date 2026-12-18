@@ -18,6 +18,7 @@ import org.compiere.util.Env;
 public abstract class InvDoc extends InvPO implements DocAction, DocOptions {
 	private static final long serialVersionUID = 1L;
 	private String msg;
+	protected void setProcessMsg(String m) { msg = m; }
 	private boolean justPrepared;
 
 	protected InvDoc(Properties ctx, int id, String trx) { super(ctx, id, trx); }
@@ -44,6 +45,19 @@ public abstract class InvDoc extends InvPO implements DocAction, DocOptions {
 	public int precision() {
 		MCurrency c = MCurrency.get(getCtx(), currency());
 		return "VND".equals(c.getISO_Code()) ? 0 : c.getStdPrecision();
+	}
+
+	/**
+	 * Tiền dùng được để mua tại một ngày, giống "sức mua" của công ty chứng khoán: mọi khoản đã vào tới ngày đó,
+	 * trừ mọi khoản chi đã ghi kể cả chi sau ngày đó (tiền của lệnh đã khớp bị giữ ngay, tới ngày thanh toán mới trừ).
+	 * Tiền bán chưa về thì chưa dùng được. Không tính mua ký quỹ, ứng trước tiền bán.
+	 */
+	public BigDecimal cashAvailable(int bankAccount, Timestamp date) {
+		BigDecimal pay = DB.getSQLValueBDEx(get_TrxName(), "SELECT COALESCE(SUM(CASE WHEN IsReceipt='Y' THEN PayAmt ELSE -PayAmt END),0) FROM C_Payment "
+				+ "WHERE C_BankAccount_ID=? AND DocStatus IN ('CO','CL') AND (DateTrx<=? OR IsReceipt='N')", bankAccount, date);
+		BigDecimal stmt = DB.getSQLValueBDEx(get_TrxName(), "SELECT COALESCE(SUM(l.StmtAmt),0) FROM C_BankStatementLine l JOIN C_BankStatement s ON s.C_BankStatement_ID=l.C_BankStatement_ID "
+				+ "WHERE s.C_BankAccount_ID=? AND s.DocStatus IN ('CO','CL') AND l.C_Payment_ID IS NULL AND l.StatementLineDate<=?", bankAccount, date);
+		return pay.add(stmt);
 	}
 
 	public BigDecimal round(BigDecimal v) { return v.setScale(precision(), java.math.RoundingMode.HALF_UP); }
@@ -141,7 +155,11 @@ public abstract class InvDoc extends InvPO implements DocAction, DocOptions {
 		return STATUS_Completed;
 	}
 
-	/** Tạo phiếu thu/chi nháp cho ngày thanh toán; người dùng hoàn tất khi tiền về. */
+	/**
+	 * Tiền chứng khoán nằm trong tài khoản giao dịch tại công ty chứng khoán (tài khoản ngân hàng của danh mục).
+	 * Công ty chứng khoán tự trừ, tự cộng vào ngày thanh toán, không ai phải duyệt chi lại: phiếu được hoàn tất ngay, ghi ngày thanh toán.
+	 * Từ ngày khớp tới ngày thanh toán, khoản phải trả, phải thu nằm ở tài khoản bù trừ.
+	 */
 	private void createPayment() {
 		BigDecimal cash = cashAmt();
 		if (cash.signum() == 0) return;
@@ -157,6 +175,9 @@ public abstract class InvDoc extends InvPO implements DocAction, DocOptions {
 		p.setDateTrx(cashDate());
 		p.setDateAcct(cashDate());
 		p.setDescription("Đầu tư: " + getDocumentNo());
+		p.saveEx();
+		p.setDocAction(ACTION_Complete);
+		if (!p.processIt(ACTION_Complete)) throw new AdempiereException("Không hoàn tất được phiếu thu/chi: " + p.getProcessMsg());
 		p.saveEx();
 		set("C_Payment_ID", p.get_ID());
 	}
@@ -178,8 +199,18 @@ public abstract class InvDoc extends InvPO implements DocAction, DocOptions {
 			MPayment p = new MPayment(getCtx(), pay, get_TrxName());
 			boolean reversed = STATUS_Voided.equals(p.getDocStatus()) || STATUS_Reversed.equals(p.getDocStatus());
 			if (p.isProcessed() && !reversed) {
-				msg = "Phiếu thu/chi " + p.getDocumentNo() + " đã xử lý, phải đảo phiếu đó trước";
-				return false;
+				// Phiếu do plugin tự lập: đảo theo. Phiếu đã đối chiếu sổ phụ thì người dùng phải bỏ đối chiếu trước
+				if (p.isReconciled()) {
+					msg = "Phiếu thu/chi " + p.getDocumentNo() + " đã đối chiếu sổ phụ, phải bỏ đối chiếu trước";
+					return false;
+				}
+				p.setDocAction(ACTION_Reverse_Correct);
+				if (!p.processIt(ACTION_Reverse_Correct)) {
+					msg = "Không đảo được phiếu thu/chi " + p.getDocumentNo() + ": " + p.getProcessMsg();
+					return false;
+				}
+				p.saveEx();
+				reversed = true;
 			}
 			set("C_Payment_ID", null);
 			saveEx();
